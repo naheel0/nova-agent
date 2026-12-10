@@ -1,0 +1,5 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/NOVA.Agent/NOVA.Agent.csproj" />
+  </Folder>
+</Solution>
