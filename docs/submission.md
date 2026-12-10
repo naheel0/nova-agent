@@ -37,8 +37,8 @@ $ ./scripts/demo.ps1 cloud
 ========================================================================
 PROMPT: What is (17*23)+5, and what time is it right now?
 NOVA: (17*23)+5 = 396, and the current time is 2026-12-10 06:52:42 UTC.
-  latency    : 7237 ms
-  tokens     : in 1168 / out 91
+  latency    : 9017 ms
+  tokens     : in 1168 / out 85
 ```
 
 ## Code
@@ -136,10 +136,10 @@ Five identical prompts through each provider.
 
 | | Cloud (`deepseek-v4.1-flash`) | Local (`qwen3.5:4b`, CPU) |
 |---|---|---|
-| Latency (mean) | **10.7 s** | **165.7 s** |
-| Latency (range) | 7.2 – 17.7 s | 124.9 – 206.6 s |
-| Input tokens (mean) | 1,145 | 1,186 |
-| Output tokens (mean) | 81 | 166 |
+| Latency (mean) | **10.6 s** | **165.7 s** |
+| Latency (range) | 8.6 – 15.2 s | 124.9 – 206.6 s |
+| Input tokens (mean) | 1,149 | 1,186 |
+| Output tokens (mean) | 103 | 166 |
 
 The latency gap is ~15×, and it is not a token problem — input token counts are
 within 4% of each other. The gap is entirely generation speed on CPU. The local
