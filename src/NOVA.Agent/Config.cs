@@ -22,6 +22,9 @@ public sealed record Config
     /// <summary>Include prompt/response text in spans. Off by default (NOVA privacy rule).</summary>
     public bool RecordContent { get; init; }
 
+    /// <summary>Verbose Sentry SDK logging — used to prove spans are being created.</summary>
+    public bool SentryDebug { get; init; }
+
     public static Config FromEnvironment()
     {
         LoadDotEnv();
@@ -33,9 +36,10 @@ public sealed record Config
         var cfg = new Config
         {
             Provider = localOnly ? "ollama" : provider,
-            Model = Env("NOVA_MODEL") ?? (provider == "cloud"
-                ? Env("NOVA_CLOUD_MODEL") ?? "gpt-4o-mini"
-                : "qwen3.5:4b"),
+            // Model names are provider-specific: a local tag can't resolve on a cloud API.
+            Model = provider == "cloud"
+                ? Env("NOVA_CLOUD_MODEL") ?? Env("NOVA_MODEL") ?? "gpt-4o-mini"
+                : Env("NOVA_MODEL") ?? "qwen3.5:4b",
             OllamaEndpoint = Env("NOVA_OLLAMA_ENDPOINT") ?? "http://localhost:11434",
             CloudBaseUrl = Env("NOVA_CLOUD_BASE_URL"),
             CloudApiKey = Env("NOVA_CLOUD_API_KEY"),
@@ -43,6 +47,7 @@ public sealed record Config
             LocalOnly = localOnly,
             TelemetryConsent = consent && !localOnly,
             RecordContent = Env("NOVA_TELEMETRY_CONTENT") == "1",
+            SentryDebug = Env("NOVA_SENTRY_DEBUG") == "1",
         };
 
         return cfg;
@@ -55,10 +60,24 @@ public sealed record Config
     }
 
     /// <summary>Minimal .env loader. Real environment variables always win.</summary>
-    private static void LoadDotEnv(string path = ".env")
+    private static void LoadDotEnv()
     {
-        if (!File.Exists(path)) return;
+        // dotnet run sets the CWD to the project folder, so walk up to the repo root.
+        var dir = new DirectoryInfo(Directory.GetCurrentDirectory());
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, ".env");
+            if (File.Exists(candidate))
+            {
+                ApplyEnvFile(candidate);
+                return;
+            }
+            dir = dir.Parent;
+        }
+    }
 
+    private static void ApplyEnvFile(string path)
+    {
         foreach (var raw in File.ReadAllLines(path))
         {
             var line = raw.Trim();

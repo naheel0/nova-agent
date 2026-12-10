@@ -17,15 +17,6 @@ public sealed class AgentRunner(Config cfg, Storage store)
 
     public async Task<int> RunAsync(string prompt, string conversationId)
     {
-        var chat = ChatClientFactory.Create(cfg, store);
-
-        var options = new ChatOptions
-        {
-            ModelId = cfg.Model,
-            Tools = NovaTools.Create(store),
-            // Without this, function-call spans are invisible in Sentry.
-        }.AddSentryToolInstrumentation();
-
         var messages = new List<ChatMessage>
         {
             new(ChatRole.System, SystemPrompt),
@@ -34,20 +25,30 @@ public sealed class AgentRunner(Config cfg, Storage store)
 
         store.AppendMessage(conversationId, "user", prompt);
 
-        var sw = Stopwatch.StartNew();
-        var tx = SentrySdk.StartTransaction("agent.run", "ai.run");
-        tx.SetTag("nova.provider", cfg.Provider);
-        tx.SetTag("nova.model", cfg.Model);
+        // AddSentry() opens its own gen_ai.invoke_agent transaction, so we tag the
+        // ambient scope instead of starting a second trace (which shows up as an
+        // orphan next to the real one).
+        SentrySdk.ConfigureScope(scope =>
+        {
+            scope.SetTag("nova.provider", cfg.Provider);
+            scope.SetTag("nova.model", cfg.Model);
+            scope.SetTag("nova.conversation_id", conversationId);
+        });
 
+        var chat = ChatClientFactory.Create(cfg, store);
+        var options = new ChatOptions
+        {
+            ModelId = cfg.Model,
+            Tools = NovaTools.Create(store),
+        }.AddSentryToolInstrumentation();   // without this, tool spans are invisible
+
+        var sw = Stopwatch.StartNew();
         try
         {
             var response = await chat.GetResponseAsync(messages, options);
             var text = response.Text;
 
             store.AppendMessage(conversationId, "assistant", text);
-
-            tx.SetData("gen_ai.usage.input_tokens", response.Usage?.InputTokenCount ?? 0);
-            tx.SetData("gen_ai.usage.output_tokens", response.Usage?.OutputTokenCount ?? 0);
 
             sw.Stop();
             Console.WriteLine($"\nNOVA: {text}\n");
@@ -57,12 +58,10 @@ public sealed class AgentRunner(Config cfg, Storage store)
             Console.WriteLine($"  tools used : {(response.Messages.Any(m => m.Contents.OfType<FunctionCallContent>().Any()) ? "yes" : "none")}");
             Console.WriteLine($"  sentry     : {(SentrySetup.Initialized ? "trace sent" : "off (no consent / local-only)")}");
 
-            tx.Finish();
             return 0;
         }
         catch (Exception ex)
         {
-            tx.Finish(SpanStatus.InternalError);
             SentrySdk.CaptureException(ex);
             Console.Error.WriteLine($"[error] {ex.Message}");
             return 1;

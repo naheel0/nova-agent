@@ -27,7 +27,7 @@ public static class SentrySetup
             o.SendDefaultPii = false;
             o.Environment = "demo";
             o.Release = "nova-agent@0.1.0";
-            o.Debug = false;
+            o.Debug = cfg.SentryDebug;
 
             // NOVA rule: never ship raw content in errors. AI spans are already
             // scrubbed by RecordInputs/RecordOutputs=false; this catches the rest.

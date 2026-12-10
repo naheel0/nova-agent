@@ -31,8 +31,16 @@ public static class ChatClientFactory
             .Build();
     }
 
-    private static IChatClient CreateOllama(Config cfg) =>
-        new OllamaSharp.OllamaApiClient(new Uri(cfg.OllamaEndpoint!), cfg.Model);
+    private static IChatClient CreateOllama(Config cfg)
+    {
+        // Local CPU inference regularly exceeds HttpClient's 100s default timeout.
+        var http = new HttpClient
+        {
+            BaseAddress = new Uri(cfg.OllamaEndpoint!.TrimEnd('/') + "/"),
+            Timeout = TimeSpan.FromMinutes(10),
+        };
+        return new OllamaSharp.OllamaApiClient(http, cfg.Model, null!);
+    }
 
     private static IChatClient CreateCloud(Config cfg)
     {
