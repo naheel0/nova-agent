@@ -17,6 +17,8 @@ Submission write-up: [`docs/submission.md`](docs/submission.md).
 | `src/NOVA.Agent` | Console harness that runs the same agent with one prompt |
 | `tests/NOVA.Tests` | 23 tests over tools, settings, retrieval and privacy |
 
+Screenshots and a 46-second demo are in [`docs/media`](docs/media).
+
 ## Privacy model
 
 | Switch | Effect |

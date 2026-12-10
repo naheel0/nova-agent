@@ -32,10 +32,14 @@ I wanted to find out whether those two goals can coexist, and where they break.
 
 ## Demo
 
-<!-- Add your recording link or embed here -->
+The desktop app, asking for two tools in one turn — `calculate` then `get_time` —
+then the privacy center showing exactly what left the machine:
 
-The desktop app, pre-fix trace and post-fix trace are the same code path as the
-console run below.
+https://github.com/naheel0/nova-agent/raw/master/docs/media/nova-demo.mp4
+
+[![NOVA answering a tool-using prompt](media/app-10-chat-tools.png)](media/nova-demo.mp4)
+
+The console equivalent of the same code path:
 
 ```
 $ ./scripts/demo.ps1 cloud
@@ -106,7 +110,7 @@ The spans carry model names, timings, token counts and status — never prompt t
 tool arguments or model output. That's the trade-off I accepted: Sentry can tell me
 *where* the agent got slow or broke, not *why* the model phrased something oddly.
 
-### Two things that didn't work
+### Three things that didn't work
 
 **1. The model id leaked across providers.** `NOVA_MODEL` was set for the local run,
 and the cloud path read it too:
@@ -132,6 +136,23 @@ SentrySdk.ConfigureScope(scope =>
 ```
 
 Less code, one trace, and the AI Agents dashboards got the data they expect.
+
+**3. The desktop app answered with nothing.** Same agent, same tools, same model —
+but the UI stored an empty assistant message. The console harness was fine, so the
+bug was in wiring, not in tracing: I declared tools on `ChatOptions` and never added
+`UseFunctionInvocation()` to the pipeline. The model returned a tool call, the
+pipeline dropped it, and the response text was empty. One line:
+
+```csharp
+var chat = new ChatClientBuilder(rawChatClient)
+    .UseFunctionInvocation()   // <- missing
+    .Build();
+```
+
+The trace is what made it obvious. The console run for the same prompt had two model
+round-trips with a completed tool result in between; the app run had one round-trip,
+no tool execution, and an empty message. Same prompt, different trace shape — that
+points at the pipeline, not the prompt or the model.
 
 ## What the Traces Showed
 
@@ -234,6 +255,16 @@ answer. A string the model can read costs you one round-trip.
 
 ## Traces and Screenshots
 
+The app it runs in — chat with the tool calls it actually made, the local corpus,
+and the privacy center that records every cloud request:
+
+| | |
+|---|---|
+| ![Chat with tool chips](media/app-10-chat-tools.png) | ![Indexed documents](media/app-09-documents.png) |
+| ![Privacy center](media/app-05-privacy-log.png) | ![Memory](media/app-06-memory.png) |
+
+Sentry (upload these to dev.to before publishing):
+
 <!--
 1. Explore > Traces, filtered to transaction:gen_ai.invoke_agent
 2. AI Spans view of the failing sqrt trace (two internal_error tool spans)
@@ -242,7 +273,7 @@ answer. A string the model can read costs you one round-trip.
 5. AI Agents > Tools (calculate error rate before vs after)
 -->
 
-All numbers above come from these traces. Every run is a real `gen_ai.invoke_agent`
+All numbers above come from those traces. Every run is a real `gen_ai.invoke_agent`
 transaction with `gen_ai.chat` and `gen_ai.execute_tool` children.
 
 ## Bonus

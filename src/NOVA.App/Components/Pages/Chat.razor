@@ -98,13 +98,13 @@
                     </div>
                 }
 
-                @if (_activeTools.Count > 0)
+                @if (_tools.Count > 0)
                 {
                     <div class="msg">
                         <div class="msg-tools">
-                            @foreach (var tool in _activeTools)
+                            @foreach (var tool in _tools)
                             {
-                                <span class="tool-chip running">⚙ @tool …</span>
+                                <span class="tool-chip @(tool.Done ? "done" : "running")">⚙ @tool.Name @(tool.Done ? "ok" : "…")</span>
                             }
                         </div>
                     </div>
@@ -171,7 +171,7 @@
     private string _providerLabel = "";
 
     private readonly List<Message> _messages = [];
-    private readonly List<string> _activeTools = [];
+    private readonly List<(string Name, bool Done)> _tools = [];
     private CancellationTokenSource? _cts;
 
     private bool CanSend => !_busy && !string.IsNullOrWhiteSpace(_input);
@@ -295,7 +295,7 @@
         _error = null;
         _busy = true;
         _streaming = "";
-        _activeTools.Clear();
+        _tools.Clear();
 
         var provider = _providers.FirstOrDefault(p => p.Id == _providerId);
         if (provider is null || string.IsNullOrWhiteSpace(_model))
@@ -347,12 +347,13 @@
 
                     case AgentEvent.ToolStarted started:
                         toolCalls++;
-                        _activeTools.Add(started.Name);
+                        _tools.Add((started.Name, false));
                         await InvokeAsync(StateHasChanged);
                         break;
 
                     case AgentEvent.ToolFinished finished:
-                        _activeTools.Remove(finished.Name);
+                        var idx = _tools.FindLastIndex(t => t.Name == finished.Name && !t.Done);
+                        if (idx >= 0) _tools[idx] = (_tools[idx].Name, true);
                         await InvokeAsync(StateHasChanged);
                         break;
 
@@ -390,7 +391,6 @@
         finally
         {
             _busy = false;
-            _activeTools.Clear();
             _cts?.Dispose();
             _cts = null;
 
