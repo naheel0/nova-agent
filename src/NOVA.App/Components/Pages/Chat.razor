@@ -1,0 +1,432 @@
+@page "/"
+@page "/chat/{ConversationId}"
+@using System.Diagnostics
+@using Nova.Core.Abstractions
+@using Nova.Core.Models
+@using Nova.Core.Settings
+@using Nova.Observability
+@using NOVA.App.Services
+@inject IChatAgent Agent
+@inject IConversationStore Conversations
+@inject IProviderCatalog Catalog
+@inject ISecretStore Secrets
+@inject ISettingsStore SettingsStore
+@inject LocalTraceStore Traces
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+@implements IDisposable
+
+<PageTitle>@_title — NOVA</PageTitle>
+
+<div class="chat-page">
+    <header class="chat-head">
+        <div class="chat-title">
+            <h2>@_title</h2>
+        </div>
+
+        <div class="model-picker">
+            <select class="select" style="width:auto;min-width:130px" value="@_providerId" @onchange="OnProviderChanged" disabled="@_busy">
+                @foreach (var p in _providers)
+                {
+                    <option value="@p.Id">@p.Name</option>
+                }
+            </select>
+
+            <input class="input" style="width:210px" list="model-options" @bind="_model" disabled="@_busy" placeholder="model" />
+            <datalist id="model-options">
+                @foreach (var m in _models)
+                {
+                    <option value="@m.ModelName">@m.DisplayName</option>
+                }
+            </datalist>
+        </div>
+    </header>
+
+    <div class="chat-scroll" id="scroll">
+        @if (_messages.Count == 0 && string.IsNullOrEmpty(_streaming))
+        {
+            <div class="empty">
+                <div class="empty-kicker">private by default · nothing leaves this machine unless you say so</div>
+                <h1>Ask, and the answer stays here.</h1>
+                <p>
+                    NOVA runs on your hardware. It can calculate, read your own notes,
+                    search indexed documents and remember what you tell it — all in a
+                    local SQLite database.
+                </p>
+
+                <div class="prompts">
+                    @foreach (var p in Prompts)
+                    {
+                        <button class="prompt-chip" @onclick="() => UsePrompt(p)">@p</button>
+                    }
+                </div>
+            </div>
+        }
+        else
+        {
+            <div class="thread">
+                @foreach (var m in _messages)
+                {
+                    <div class="msg @(m.Role == MessageRole.User ? "msg-user" : "msg-assistant")">
+                        <div class="msg-meta">
+                            <span class="msg-role">@(m.Role == MessageRole.User ? "you" : "nova")</span>
+                            <span>@m.CreatedAt.ToLocalTime().ToString("HH:mm")</span>
+                            @if (!string.IsNullOrEmpty(m.ModelId))
+                            {
+                                <span>@m.ModelId</span>
+                            }
+                        </div>
+                        @if (m.Role == MessageRole.User)
+                        {
+                            <div class="msg-body">@m.Content</div>
+                        }
+                        else
+                        {
+                            <div class="msg-body">@((MarkupString)Markdown.ToHtml(m.Content))</div>
+                        }
+                    </div>
+                }
+
+                @if (!string.IsNullOrEmpty(_streaming))
+                {
+                    <div class="msg msg-assistant">
+                        <div class="msg-meta">
+                            <span class="msg-role">nova</span>
+                            <span>streaming</span>
+                        </div>
+                        <div class="msg-body">@((MarkupString)Markdown.ToHtml(_streaming))<span class="caret">▍</span></div>
+                    </div>
+                }
+
+                @if (_activeTools.Count > 0)
+                {
+                    <div class="msg">
+                        <div class="msg-tools">
+                            @foreach (var tool in _activeTools)
+                            {
+                                <span class="tool-chip running">⚙ @tool …</span>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+
+    <div class="composer-wrap">
+        @if (_error is not null)
+        {
+            <div class="error-bar">@_error</div>
+        }
+
+        <div class="composer">
+            <textarea id="composer"
+                      rows="1"
+                      placeholder="Message NOVA…"
+                      @bind="_input"
+                      @bind:event="oninput"
+                      @onkeydown="OnKeyDown"
+                      disabled="@_busy"></textarea>
+
+            @if (_busy)
+            {
+                <button class="send stop" @onclick="Stop" title="Stop">■</button>
+            }
+            else
+            {
+                <button class="send" @onclick="Send" disabled="@(!CanSend)" title="Send">↵</button>
+            }
+        </div>
+
+        <div class="composer-hint">
+            <span>@(_privacyNote)</span>
+            <span>@(_providerLabel)</span>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string? ConversationId { get; set; }
+
+    private static readonly string[] Prompts =
+    [
+        "What is the square root of 2 to 4 decimal places?",
+        "Save a note that says 'review PR 42 tomorrow'.",
+        "Search my notes for PR.",
+        "Add up 128, 99 and 47, then tell me the time.",
+    ];
+
+    private string? _conversationId;
+    private string _title = "New conversation";
+    private string _input = "";
+    private string _streaming = "";
+    private string? _error;
+    private bool _busy;
+
+    private IReadOnlyList<ProviderRecord> _providers = [];
+    private IReadOnlyList<ModelRecord> _models = [];
+    private string _providerId = "";
+    private string _model = "";
+    private string _privacyNote = "";
+    private string _providerLabel = "";
+
+    private readonly List<Message> _messages = [];
+    private readonly List<string> _activeTools = [];
+    private CancellationTokenSource? _cts;
+
+    private bool CanSend => !_busy && !string.IsNullOrWhiteSpace(_input);
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadCatalogAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!string.Equals(ConversationId, _conversationId, StringComparison.Ordinal))
+        {
+            _conversationId = ConversationId;
+            await LoadConversationAsync();
+        }
+    }
+
+    private async Task LoadCatalogAsync()
+    {
+        var settings = SettingsStore.Current;
+        _providers = (await Catalog.GetProvidersAsync()).Where(p => p.Enabled).ToList();
+
+        var provider = _providers.FirstOrDefault(p => p.Id == settings.DefaultProviderId)
+                       ?? _providers.FirstOrDefault();
+
+        if (provider is null)
+        {
+            _error = "No provider configured. Open Settings and add one.";
+            return;
+        }
+
+        _providerId = provider.Id;
+        await LoadModelsAsync();
+
+        _model = !string.IsNullOrWhiteSpace(settings.DefaultModel) &&
+                 (_models.Count == 0 || _models.Any(m => m.ModelName == settings.DefaultModel))
+            ? settings.DefaultModel
+            : _models.FirstOrDefault(m => m.IsDefault)?.ModelName
+              ?? _models.FirstOrDefault()?.ModelName
+              ?? "";
+
+        UpdateStatus();
+    }
+
+    private async Task LoadModelsAsync()
+    {
+        _models = await Catalog.GetModelsAsync(_providerId);
+        UpdateStatus();
+    }
+
+    private async Task LoadConversationAsync()
+    {
+        _messages.Clear();
+        _streaming = "";
+        _error = null;
+
+        if (string.IsNullOrWhiteSpace(_conversationId))
+        {
+            _title = "New conversation";
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        var conversation = await Conversations.GetConversationAsync(_conversationId);
+        if (conversation is null)
+        {
+            _title = "Conversation not found";
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        _title = conversation.Title;
+        _messages.AddRange(await Conversations.GetMessagesAsync(_conversationId));
+        await ScrollAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task OnProviderChanged(ChangeEventArgs e)
+    {
+        _providerId = e.Value?.ToString() ?? _providerId;
+        await LoadModelsAsync();
+        _model = _models.FirstOrDefault(m => m.IsDefault)?.ModelName ?? _models.FirstOrDefault()?.ModelName ?? _model;
+        UpdateStatus();
+    }
+
+    private void UpdateStatus()
+    {
+        var settings = SettingsStore.Current;
+        var provider = _providers.FirstOrDefault(p => p.Id == _providerId);
+        var isCloud = provider is not null && ProviderKind.IsCloud(provider.ProviderType);
+
+        _providerLabel = provider is null ? "" : $"{provider.Name} · {_model}";
+        _privacyNote = settings.LocalOnlyMode
+            ? "local-only mode · no network egress"
+            : isCloud
+                ? "cloud request · prompt leaves this machine"
+                : "local model · nothing leaves this machine";
+    }
+
+    private void UsePrompt(string prompt)
+    {
+        _input = prompt;
+        _ = JS.InvokeVoidAsync("nova.focus", "composer");
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !e.ShiftKey)
+        {
+            await Send();
+        }
+    }
+
+    private async Task Send()
+    {
+        if (!CanSend) return;
+
+        var prompt = _input.Trim();
+        _input = "";
+        _error = null;
+        _busy = true;
+        _streaming = "";
+        _activeTools.Clear();
+
+        var provider = _providers.FirstOrDefault(p => p.Id == _providerId);
+        if (provider is null || string.IsNullOrWhiteSpace(_model))
+        {
+            _error = "Select a provider and model first.";
+            _busy = false;
+            return;
+        }
+
+        if (_conversationId is null)
+        {
+            var created = await Conversations.CreateAsync();
+            _conversationId = created.Id;
+            _title = created.Title;
+        }
+
+        var userMessage = await Conversations.AddMessageAsync(new Message
+        {
+            ConversationId = _conversationId,
+            Role = MessageRole.User,
+            Content = prompt,
+        });
+        _messages.Add(userMessage);
+
+        _cts = new CancellationTokenSource();
+        var sw = Stopwatch.StartNew();
+        var inputTokens = 0;
+        var outputTokens = 0;
+        var toolCalls = 0;
+
+        try
+        {
+            var request = new AgentRequest(
+                _conversationId,
+                prompt,
+                provider,
+                _model.Trim(),
+                SettingsStore.Current.Clone());
+
+            await foreach (var evt in Agent.RunAsync(request, _cts.Token))
+            {
+                switch (evt)
+                {
+                    case AgentEvent.Delta delta:
+                        _streaming += delta.Text;
+                        await InvokeAsync(StateHasChanged);
+                        await ScrollAsync();
+                        break;
+
+                    case AgentEvent.ToolStarted started:
+                        toolCalls++;
+                        _activeTools.Add(started.Name);
+                        await InvokeAsync(StateHasChanged);
+                        break;
+
+                    case AgentEvent.ToolFinished finished:
+                        _activeTools.Remove(finished.Name);
+                        await InvokeAsync(StateHasChanged);
+                        break;
+
+                    case AgentEvent.Completed completed:
+                        inputTokens = completed.Usage.InputTokens;
+                        outputTokens = completed.Usage.OutputTokens;
+                        _messages.Add(new Message
+                        {
+                            ConversationId = _conversationId,
+                            Role = MessageRole.Assistant,
+                            Content = completed.Text,
+                            ModelId = _model,
+                            ProviderId = provider.Id,
+                            CreatedAt = DateTimeOffset.Now,
+                            TokenCount = outputTokens,
+                        });
+                        _streaming = "";
+                        _title = (await Conversations.GetConversationAsync(_conversationId))?.Title ?? _title;
+                        break;
+
+                    case AgentEvent.Failed failed:
+                        _error = failed.Message;
+                        break;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            _error = "Stopped.";
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            _activeTools.Clear();
+            _cts?.Dispose();
+            _cts = null;
+
+            Traces.Record(new TraceRecord(
+                DateTimeOffset.Now,
+                "gen_ai.invoke_agent",
+                provider.Name,
+                _model,
+                sw.ElapsedMilliseconds,
+                inputTokens,
+                outputTokens,
+                toolCalls,
+                _error is null ? "ok" : "error",
+                _error));
+
+            UpdateStatus();
+            AppEvents.RaiseConversationsChanged();
+            await InvokeAsync(StateHasChanged);
+            await ScrollAsync();
+        }
+    }
+
+    private void Stop()
+    {
+        _cts?.Cancel();
+    }
+
+    private async Task ScrollAsync()
+    {
+        try { await JS.InvokeVoidAsync("nova.scrollBottom", "scroll"); }
+        catch { /* JS not ready */ }
+    }
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+    }
+}

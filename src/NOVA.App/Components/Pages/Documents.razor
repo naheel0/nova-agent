@@ -1,0 +1,221 @@
+@page "/documents"
+@using Nova.Core.Abstractions
+@using Nova.Core.Models
+@using Microsoft.Maui.Storage
+@inject IDocumentService DocumentApi
+
+<PageTitle>Documents — NOVA</PageTitle>
+
+<div class="page">
+    <header class="page-head">
+        <div>
+            <div class="eyebrow">Local corpus</div>
+            <h1>Documents</h1>
+            <div class="sub">PDF, Word, Markdown, text. Parsed, chunked and embedded on this machine.</div>
+        </div>
+        <button class="btn primary" @onclick="ImportAsync" disabled="@_busy">
+            @(_busy ? "Working…" : "+ Import document")
+        </button>
+    </header>
+
+    <div class="page-body">
+        <div class="page-narrow">
+            @if (_notice is not null)
+            {
+                <div class="notice mb-16">@_notice</div>
+            }
+
+            <div class="card">
+                <h3>Search your documents</h3>
+                <div class="card-sub">Retrieval-augmented answers use the same index. This is the raw search.</div>
+
+                <div class="row">
+                    <input class="input" style="flex:1" @bind="_query" @bind:event="oninput"
+                           @onkeydown="OnSearchKey" placeholder="e.g. invoice due date" />
+                    <button class="btn" @onclick="SearchAsync" disabled="@_busy">Search</button>
+                </div>
+
+                @if (_results.Count > 0)
+                {
+                    <div class="list mt-16">
+                        @foreach (var r in _results)
+                        {
+                            <div class="list-row" style="align-items:flex-start">
+                                <div class="list-main">
+                                    <div class="title">@r.DocumentName <span class="muted small">· chunk @r.Chunk.ChunkIndex</span></div>
+                                    <div class="small muted" style="margin-top:6px;white-space:pre-wrap">@Excerpt(r.Chunk.Text)</div>
+                                </div>
+                                <span class="badge">@r.Score.ToString("0.00")</span>
+                            </div>
+                        }
+                    </div>
+                }
+                else if (_searched)
+                {
+                    <div class="muted small mt-16">No matching excerpts. Import more documents first.</div>
+                }
+            </div>
+
+            <div class="card">
+                <div class="row between">
+                    <div>
+                        <h3>Indexed files</h3>
+                        <div class="card-sub">Copied into NOVA's own folder so the original can move or change.</div>
+                    </div>
+                    <button class="btn sm ghost" @onclick="ReloadAsync">Refresh</button>
+                </div>
+
+                @if (_documents.Count == 0)
+                {
+                    <div class="muted small">Nothing indexed yet. Import a PDF, DOCX, MD or TXT file.</div>
+                }
+                else
+                {
+                    <div class="list">
+                        @foreach (var d in _documents)
+                        {
+                            <div class="list-row">
+                                <div class="list-main">
+                                    <div class="title">@d.FileName</div>
+                                    <div class="meta">
+                                        @(d.IndexedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "not indexed")
+                                        · @d.Status
+                                    </div>
+                                </div>
+                                <span class="badge @(d.Status == DocumentStatus.Indexed ? "ok" : d.Status == DocumentStatus.Failed ? "err" : "warn")">
+                                    @d.Status
+                                </span>
+                                <button class="btn sm ghost" @onclick="() => RebuildAsync(d)">Re-index</button>
+                                <button class="btn sm danger" @onclick="() => DeleteAsync(d)">Remove</button>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+
+            <div class="card">
+                <h3>How it works</h3>
+                <div class="card-sub">No document content leaves the machine. Retrieval happens before the model is called.</div>
+                <table class="table">
+                    <tbody>
+                        <tr><td class="mono small" style="width:140px">parse</td><td>PDF via PdfPig, DOCX via OpenXML, text formats read directly.</td></tr>
+                        <tr><td class="mono small">chunk</td><td>~1,200 characters with 150 overlap, split on paragraph boundaries where possible.</td></tr>
+                        <tr><td class="mono small">embed</td><td>Local hashing embedder — 384 dimensions, zero downloads, deterministic.</td></tr>
+                        <tr><td class="mono small">retrieve</td><td>Cosine similarity over stored vectors, top 3 excerpts injected as context.</td></tr>
+                    </tbody>
+                </table>
+                <div class="notice mt-16">
+                    <strong>Honest limitation.</strong> The embedder is lexical, not semantic. It matches
+                    shared words well and synonyms poorly. Swap in a local neural embedding model when
+                    retrieval quality matters more than zero-download offline operation.
+                </div>
+            </div>
+
+            <div style="height:20px"></div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private IReadOnlyList<Document> _documents = [];
+    private IReadOnlyList<ScoredChunk> _results = [];
+    private string _query = "";
+    private string? _notice;
+    private bool _busy;
+    private bool _searched;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _documents = await DocumentApi.GetDocumentsAsync();
+    }
+
+    private async Task ImportAsync()
+    {
+        try
+        {
+            var file = await FilePicker.Default.PickAsync(new PickOptions
+            {
+                PickerTitle = "Choose a document to index",
+            });
+
+            if (file is null) return;
+
+            _busy = true;
+            _notice = null;
+
+            var document = await DocumentApi.ImportAsync(file.FullPath);
+
+            // The returned row is the pre-index snapshot; read the stored status
+            // so a successful index is not reported as pending.
+            await ReloadAsync();
+            var stored = _documents.FirstOrDefault(d => d.Id == document.Id) ?? document;
+
+            _notice = stored.Status == DocumentStatus.Indexed
+                ? $"Indexed {stored.FileName}."
+                : $"{stored.FileName} was not indexed (status: {stored.Status}).";
+        }
+        catch (Exception ex)
+        {
+            _notice = $"Import failed: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SearchAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_query)) return;
+
+        _busy = true;
+        try
+        {
+            _results = await DocumentApi.RetrieveAsync(_query, 8);
+            _searched = true;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task OnSearchKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await SearchAsync();
+    }
+
+    private async Task RebuildAsync(Document document)
+    {
+        _busy = true;
+        try
+        {
+            await DocumentApi.RebuildAsync(document.Id);
+            _notice = $"Re-indexed {document.FileName}.";
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            _notice = $"Re-index failed: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task DeleteAsync(Document document)
+    {
+        await DocumentApi.DeleteAsync(document.Id);
+        _notice = $"Removed {document.FileName}.";
+        await ReloadAsync();
+    }
+
+    private static string Excerpt(string text) =>
+        text.Length <= 320 ? text : text[..320].TrimEnd() + "…";
+}

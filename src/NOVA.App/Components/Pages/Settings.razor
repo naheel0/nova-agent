@@ -1,0 +1,445 @@
+@page "/settings"
+@using Nova.Core.Abstractions
+@using Nova.Core.Models
+@using Nova.Core.Settings
+@using Nova.Infrastructure.Providers
+@using NOVA.App.Services
+@inject ISettingsStore SettingsStore
+@inject IProviderCatalog Catalog
+@inject ISecretStore Secrets
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>Settings — NOVA</PageTitle>
+
+<div class="page">
+    <header class="page-head">
+        <div>
+            <div class="eyebrow">Configuration</div>
+            <h1>Settings</h1>
+            <div class="sub">Model behaviour, providers and what NOVA is allowed to do.</div>
+        </div>
+        <div class="row">
+            <a class="btn ghost" href="privacy">Privacy controls →</a>
+            <button class="btn primary" @onclick="SaveAsync" disabled="@_saving">
+                @(_saving ? "Saving…" : "Save changes")
+            </button>
+        </div>
+    </header>
+
+    <div class="page-body">
+        <div class="page-narrow">
+            @if (_notice is not null)
+            {
+                <div class="notice mb-16">@_notice</div>
+            }
+
+            <div class="card">
+                <h3>Model behaviour</h3>
+                <div class="card-sub">Applies to every new request. Conversations keep their own history.</div>
+
+                <div class="field">
+                    <label for="prompt">System prompt</label>
+                    <textarea id="prompt" class="textarea" @bind="_s.SystemPrompt" spellcheck="false"></textarea>
+                    <span class="hint">Sent as the first message. Keep it short — it is resent on every turn.</span>
+                </div>
+
+                <div class="grid-3">
+                    <div class="field">
+                        <label for="temp">Temperature</label>
+                        <input id="temp" class="input" type="number" step="0.1" min="0" max="2" @bind="_s.Temperature" />
+                    </div>
+                    <div class="field">
+                        <label for="topp">Top P</label>
+                        <input id="topp" class="input" type="number" step="0.05" min="0" max="1" @bind="_s.TopP" />
+                    </div>
+                    <div class="field">
+                        <label for="max">Max output tokens</label>
+                        <input id="max" class="input" type="number" min="64" max="32768" @bind="_s.MaxOutputTokens" />
+                    </div>
+                </div>
+
+                <div class="toggle">
+                    <div class="toggle-text">
+                        <strong>Stream responses</strong>
+                        <span>Render tokens as they arrive instead of waiting for the full answer.</span>
+                    </div>
+                    <input class="switch" type="checkbox" @bind="_s.Streaming" />
+                </div>
+
+                <div class="toggle">
+                    <div class="toggle-text">
+                        <strong>Long-term memory</strong>
+                        <span>Include saved memories in the system prompt. Memories never leave this machine unless a cloud provider is used.</span>
+                    </div>
+                    <input class="switch" type="checkbox" @bind="_s.MemoryEnabled" />
+                </div>
+
+                <div class="toggle">
+                    <div class="toggle-text">
+                        <strong>Appearance</strong>
+                        <span>Dark graphite or light bone. Purely local preference.</span>
+                    </div>
+                    <select class="select" style="width:150px" @bind="_s.Theme">
+                        <option value="dark">Dark</option>
+                        <option value="light">Light</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="row between">
+                    <div>
+                        <h3>Providers</h3>
+                        <div class="card-sub mb-16">Local runtimes and OpenAI-compatible cloud endpoints. Keys are encrypted with Windows DPAPI.</div>
+                    </div>
+                    <button class="btn" @onclick="() => _adding = !_adding">@(_adding ? "Cancel" : "+ Add provider")</button>
+                </div>
+
+                @if (_adding)
+                {
+                    <div class="card" style="background:var(--panel-2)">
+                        <div class="grid-2">
+                            <div class="field">
+                                <label>Preset</label>
+                                <select class="select" @bind="_newKind" @bind:after="ApplyPreset">
+                                    @foreach (var preset in ProviderKind.BuiltIn)
+                                    {
+                                        <option value="@preset.Kind">@preset.Label</option>
+                                    }
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label>Display name</label>
+                                <input class="input" @bind="_newName" placeholder="My provider" />
+                            </div>
+                        </div>
+                        <div class="grid-2">
+                            <div class="field">
+                                <label>Base URL</label>
+                                <input class="input" @bind="_newBaseUrl" placeholder="https://…/v1" />
+                            </div>
+                            <div class="field">
+                                <label>API key</label>
+                                <input class="input" type="password" @bind="_newKey" placeholder="only needed for cloud" />
+                            </div>
+                        </div>
+                        <button class="btn primary" @onclick="AddProviderAsync" disabled="@_saving">Add provider</button>
+                    </div>
+                }
+
+                <div class="list">
+                    @foreach (var p in _providers)
+                    {
+                        <div class="list-row">
+                            <div class="list-main">
+                                <div class="title">@p.Name</div>
+                                <div class="meta">@p.ProviderType · @(string.IsNullOrWhiteSpace(p.BaseUrl) ? "no base URL" : p.BaseUrl)</div>
+                            </div>
+                            <span class="badge @(p.Enabled ? "ok" : "off")">@(p.Enabled ? "enabled" : "disabled")</span>
+                            @if (ProviderKind.IsCloud(p.ProviderType))
+                            {
+                                <span class="badge warn">cloud</span>
+                            }
+                            <button class="btn sm" @onclick="() => EditProvider(p)">Manage</button>
+                        </div>
+                    }
+                    @if (_providers.Count == 0)
+                    {
+                        <div class="muted small">No providers yet.</div>
+                    }
+                </div>
+            </div>
+
+            @if (_editing is not null)
+            {
+                <div class="card" style="border-color:var(--line-strong)">
+                    <div class="row between">
+                        <div>
+                            <h3>@_editing.Name</h3>
+                            <div class="card-sub mb-16">@_editing.ProviderType</div>
+                        </div>
+                        <button class="btn ghost sm" @onclick="() => _editing = null">Close</button>
+                    </div>
+
+                    <div class="grid-2">
+                        <div class="field">
+                            <label>Display name</label>
+                            <input class="input" @bind="_editing.Name" />
+                        </div>
+                        <div class="field">
+                            <label>Base URL</label>
+                            <input class="input" @bind="_editing.BaseUrl" />
+                        </div>
+                    </div>
+
+                    <div class="field">
+                        <label>API key</label>
+                        <input class="input" type="password" @bind="_keyEdit" placeholder="leave blank to keep the stored key" />
+                        <span class="hint">Stored with DPAPI for your Windows account. Never written in plaintext.</span>
+                    </div>
+
+                    <div class="toggle">
+                        <div class="toggle-text">
+                            <strong>Enabled</strong>
+                            <span>Disabled providers do not appear in the chat picker.</span>
+                        </div>
+                        <input class="switch" type="checkbox" @bind="_editing.Enabled" />
+                    </div>
+
+                    <div class="row">
+                        <button class="btn primary" @onclick="SaveProviderAsync" disabled="@_saving">Save provider</button>
+                        <button class="btn danger" @onclick="DeleteProviderAsync" disabled="@_saving">Delete</button>
+                    </div>
+
+                    <div class="divider"></div>
+
+                    <h3>Models</h3>
+                    <div class="card-sub">Provider-specific model IDs. The default is preselected in chat.</div>
+
+                    <div class="list">
+                        @foreach (var m in _models)
+                        {
+                            <div class="list-row">
+                                <div class="list-main">
+                                    <div class="title">@m.DisplayName</div>
+                                    <div class="meta mono">@m.ModelName</div>
+                                </div>
+                                @if (m.IsDefault)
+                                {
+                                    <span class="badge ok">default</span>
+                                }
+                                else
+                                {
+                                    <button class="btn sm ghost" @onclick="() => MakeDefaultAsync(m)">Make default</button>
+                                }
+                                <button class="btn sm danger" @onclick="() => DeleteModelAsync(m)">Remove</button>
+                            </div>
+                        }
+                        @if (_models.Count == 0)
+                        {
+                            <div class="muted small">No models registered for this provider.</div>
+                        }
+                    </div>
+
+                    <div class="row mt-16">
+                        <input class="input" style="flex:2" @bind="_modelDraft" placeholder="model id, e.g. qwen3.5:4b" />
+                        <input class="input" style="flex:2" @bind="_modelDisplay" placeholder="display name (optional)" />
+                        <button class="btn" @onclick="AddModelAsync" disabled="@_saving">Add model</button>
+                    </div>
+                </div>
+            }
+
+            <div class="card">
+                <h3>Data location</h3>
+                <div class="card-sub">Everything NOVA stores lives in one folder you can back up or delete.</div>
+                <div class="mono small muted">@_dataDirectory</div>
+                <div class="row mt-16">
+                    <a class="btn ghost" href="privacy">Open Privacy Center →</a>
+                </div>
+            </div>
+
+            <div style="height:20px"></div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private NovaSettings _s = new();
+    private IReadOnlyList<ProviderRecord> _providers = [];
+    private IReadOnlyList<ModelRecord> _models = [];
+    private ProviderRecord? _editing;
+    private bool _adding;
+    private bool _saving;
+    private string? _notice;
+
+    private string _newKind = ProviderKind.Ollama;
+    private string _newName = "Ollama (local)";
+    private string _newBaseUrl = ProviderKind.DefaultBaseUrl(ProviderKind.Ollama);
+    private string _newKey = "";
+
+    private string _keyEdit = "";
+    private string _modelDraft = "";
+    private string _modelDisplay = "";
+
+    private readonly string _dataDirectory = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NOVA");
+
+    protected override async Task OnInitializedAsync()
+    {
+        _s = SettingsStore.Current.Clone();
+        await ReloadProvidersAsync();
+    }
+
+    private async Task ReloadProvidersAsync()
+    {
+        _providers = await Catalog.GetProvidersAsync();
+    }
+
+    private void ApplyPreset()
+    {
+        var preset = ProviderKind.BuiltIn.FirstOrDefault(p => p.Kind == _newKind);
+        _newName = preset.Label ?? _newKind;
+        _newBaseUrl = preset.BaseUrl ?? "";
+        _newKey = "";
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        _notice = null;
+
+        try
+        {
+            if (_s.Temperature is < 0 or > 2) _s.Temperature = Math.Clamp(_s.Temperature, 0, 2);
+            if (_s.TopP is < 0 or > 1) _s.TopP = Math.Clamp(_s.TopP, 0, 1);
+            if (_s.MaxOutputTokens < 64) _s.MaxOutputTokens = 64;
+
+            await SettingsStore.SaveAsync(_s);
+            await JS.InvokeVoidAsync("nova.setTheme", _s.Theme);
+            _notice = "Settings saved.";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task AddProviderAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_newName))
+        {
+            _notice = "Give the provider a name first.";
+            return;
+        }
+
+        _saving = true;
+        try
+        {
+            var provider = new ProviderRecord
+            {
+                Name = _newName.Trim(),
+                ProviderType = _newKind,
+                BaseUrl = _newBaseUrl.Trim(),
+                Enabled = true,
+            };
+
+            await Catalog.SaveProviderAsync(provider);
+
+            if (!string.IsNullOrWhiteSpace(_newKey))
+            {
+                await Secrets.SetAsync(ProviderFactory.SecretKeyFor(provider.Id), _newKey.Trim());
+            }
+
+            _adding = false;
+            _newKey = "";
+            await ReloadProvidersAsync();
+            _notice = $"Provider '{provider.Name}' added.";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task EditProvider(ProviderRecord provider)
+    {
+        _editing = provider;
+        _keyEdit = "";
+        _modelDraft = "";
+        _modelDisplay = "";
+        _models = await Catalog.GetModelsAsync(provider.Id);
+    }
+
+    private async Task SaveProviderAsync()
+    {
+        if (_editing is null) return;
+
+        _saving = true;
+        try
+        {
+            await Catalog.SaveProviderAsync(_editing);
+
+            if (!string.IsNullOrWhiteSpace(_keyEdit))
+            {
+                await Secrets.SetAsync(ProviderFactory.SecretKeyFor(_editing.Id), _keyEdit.Trim());
+                _keyEdit = "";
+            }
+
+            await ReloadProvidersAsync();
+            _notice = "Provider saved.";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task DeleteProviderAsync()
+    {
+        if (_editing is null) return;
+
+        _saving = true;
+        try
+        {
+            await Secrets.RemoveAsync(ProviderFactory.SecretKeyFor(_editing.Id));
+            await Catalog.DeleteProviderAsync(_editing.Id);
+            _editing = null;
+            _models = [];
+            await ReloadProvidersAsync();
+            _notice = "Provider deleted.";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task AddModelAsync()
+    {
+        if (_editing is null || string.IsNullOrWhiteSpace(_modelDraft)) return;
+
+        _saving = true;
+        try
+        {
+            var model = new ModelRecord
+            {
+                ProviderId = _editing.Id,
+                ModelName = _modelDraft.Trim(),
+                DisplayName = string.IsNullOrWhiteSpace(_modelDisplay) ? _modelDraft.Trim() : _modelDisplay.Trim(),
+                IsDefault = _models.Count == 0,
+            };
+
+            await Catalog.SaveModelAsync(model);
+            _models = await Catalog.GetModelsAsync(_editing.Id);
+            _modelDraft = "";
+            _modelDisplay = "";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task MakeDefaultAsync(ModelRecord model)
+    {
+        if (_editing is null) return;
+
+        foreach (var m in _models)
+        {
+            m.IsDefault = m.Id == model.Id;
+            await Catalog.SaveModelAsync(m);
+        }
+
+        _models = await Catalog.GetModelsAsync(_editing.Id);
+    }
+
+    private async Task DeleteModelAsync(ModelRecord model)
+    {
+        await Catalog.DeleteModelAsync(model.Id);
+        if (_editing is not null)
+        {
+            _models = await Catalog.GetModelsAsync(_editing.Id);
+        }
+    }
+}

@@ -1,5 +1,12 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/NOVA.Agent/NOVA.Agent.csproj" />
+    <Project Path="src/NOVA.App/NOVA.App.csproj" />
+    <Project Path="src/NOVA.Core/NOVA.Core.csproj" />
+    <Project Path="src/NOVA.Infrastructure/NOVA.Infrastructure.csproj" />
+    <Project Path="src/NOVA.Observability/NOVA.Observability.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/NOVA.Tests/NOVA.Tests.csproj" />
   </Folder>
 </Solution>

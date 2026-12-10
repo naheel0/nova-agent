@@ -1,0 +1,348 @@
+@page "/privacy"
+@using Nova.Core.Abstractions
+@using Nova.Core.Models
+@using Nova.Core.Settings
+@using Nova.Observability
+@using Nova.Infrastructure.Storage
+@using NOVA.App.Services
+@inject ISettingsStore SettingsStore
+@inject IPrivacyService PrivacyApi
+@inject IDataPortability Portability
+@inject LocalTraceStore Traces
+
+<PageTitle>Privacy — NOVA</PageTitle>
+
+<div class="page">
+    <header class="page-head">
+        <div>
+            <div class="eyebrow">Privacy Center</div>
+            <h1>What leaves this machine</h1>
+            <div class="sub">Every switch here is enforced in code, not just stored in a file.</div>
+        </div>
+        <div class="row">
+            <span class="badge @(_s.LocalOnlyMode ? "ok" : "warn")">@(_s.LocalOnlyMode ? "local-only" : "cloud allowed")</span>
+            <span class="badge @(SentryBootstrap.IsInitialized ? "warn" : "off")">sentry @(SentryBootstrap.IsInitialized ? "on" : "off")</span>
+        </div>
+    </header>
+
+    <div class="page-body">
+        <div class="page-narrow">
+            @if (_notice is not null)
+            {
+                <div class="notice mb-16">@_notice</div>
+            }
+
+            <div class="metrics mb-16">
+                <div class="metric">
+                    <div class="k">Network egress</div>
+                    <div class="v">@(_s.LocalOnlyMode ? "none" : "opt-in")</div>
+                    <div class="d">@(_s.LocalOnlyMode ? "hard blocked" : "only on explicit cloud requests")</div>
+                </div>
+                <div class="metric">
+                    <div class="k">Telemetry</div>
+                    <div class="v">@(SentryBootstrap.IsInitialized ? "on" : "off")</div>
+                    <div class="d">Sentry, metadata only</div>
+                </div>
+                <div class="metric">
+                    <div class="k">Prompt content</div>
+                    <div class="v">@(_s.CapturePromptContentInTelemetry ? "sent" : "never")</div>
+                    <div class="d">in traces</div>
+                </div>
+                <div class="metric">
+                    <div class="k">Storage</div>
+                    <div class="v">local</div>
+                    <div class="d">SQLite + JSON on disk</div>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>Network</h3>
+                <div class="card-sub">These are checked before a provider client is even constructed.</div>
+
+                <div class="toggle">
+                    <div class="toggle-text">
+                        <strong>Local-only mode</strong>
+                        <span>
+                            Force Ollama and refuse every cloud client. Overrides consent and telemetry.
+                            Turning this on also disables Sentry immediately.
+                        </span>
+                    </div>
+                    <input class="switch" type="checkbox" @bind="_s.LocalOnlyMode" @bind:after="ApplyPrivacyAsync" />
+                </div>
+
+                <div class="toggle">
+                    <div class="toggle-text">
+                        <strong>Allow cloud providers</strong>
+                        <span>
+                            Required before any OpenAI-compatible endpoint can be called. The first cloud
+                            request is written to the privacy log below.
+                        </span>
+                    </div>
+                    <input class="switch" type="checkbox" @bind="_s.CloudConsentGranted" @bind:after="ApplyPrivacyAsync"
+                           disabled="@_s.LocalOnlyMode" />
+                </div>
+
+                <div class="toggle">
+                    <div class="toggle-text">
+                        <strong>Send telemetry to Sentry</strong>
+                        <span>
+                            Opt-in only. Sends trace metadata: model name, tokens, latency and tool names.
+                            Prompts and outputs are excluded unless you enable the next switch.
+                        </span>
+                    </div>
+                    <input class="switch" type="checkbox" @bind="_s.TelemetryEnabled" @bind:after="ApplyPrivacyAsync"
+                           disabled="@_s.LocalOnlyMode" />
+                </div>
+
+                <div class="toggle">
+                    <div class="toggle-text">
+                        <strong>Include prompt content in telemetry</strong>
+                        <span>
+                            Off by default. When on, Sentry receives the text you type and the model's answer.
+                            Do not enable this for sensitive conversations.
+                        </span>
+                    </div>
+                    <input class="switch" type="checkbox" @bind="_s.CapturePromptContentInTelemetry" @bind:after="ApplyPrivacyAsync"
+                           disabled="@(_s.LocalOnlyMode || !_s.TelemetryEnabled)" />
+                </div>
+
+                <div class="field mt-16">
+                    <label>Sentry DSN</label>
+                    <input class="input mono" @bind="_s.SentryDsn" placeholder="https://key@o123.ingest.sentry.io/456" />
+                    <span class="hint">Stored locally. Sentry is never initialised without the telemetry switch above.</span>
+                </div>
+
+                <button class="btn" @onclick="ApplyPrivacyAsync">Apply privacy settings</button>
+            </div>
+
+            <div class="card">
+                <h3>Your data</h3>
+                <div class="card-sub">Export a JSON copy, or delete every row NOVA owns.</div>
+
+                <div class="row">
+                    <button class="btn" @onclick="ExportAsync" disabled="@_busy">Export everything</button>
+                    <button class="btn danger" @onclick="() => _confirmDelete = !_confirmDelete">
+                        @(_confirmDelete ? "Cancel delete" : "Delete all data")
+                    </button>
+                </div>
+
+                @if (_exportPath is not null)
+                {
+                    <div class="notice mt-16">
+                        Exported to <span class="mono">@_exportPath</span>
+                    </div>
+                }
+
+                @if (_confirmDelete)
+                {
+                    <div class="card danger-zone mt-16" style="background:#180f0e">
+                        <h3>This cannot be undone</h3>
+                        <div class="card-sub">
+                            Deletes conversations, messages, memories, indexed documents, tool history and
+                            privacy events. Providers and encrypted keys are kept so the app still works.
+                        </div>
+                        <div class="field">
+                            <label>Type DELETE to confirm</label>
+                            <input class="input mono" @bind="_deleteConfirmation" placeholder="DELETE" />
+                        </div>
+                        <button class="btn danger" @onclick="DeleteAllAsync"
+                                disabled="@(_busy || _deleteConfirmation != "DELETE")">
+                            Permanently delete
+                        </button>
+                    </div>
+                }
+            </div>
+
+            <div class="card">
+                <div class="row between">
+                    <div>
+                        <h3>Activity log</h3>
+                        <div class="card-sub">Local record of consent changes and cloud requests. Never uploaded.</div>
+                    </div>
+                    <button class="btn sm ghost" @onclick="() => _confirmClearLog = !_confirmClearLog">
+                        @(_confirmClearLog ? "Cancel" : "Clear log")
+                    </button>
+                </div>
+
+                @if (_confirmClearLog)
+                {
+                    <div class="row mb-16">
+                        <span class="small muted">Clear all privacy events?</span>
+                        <button class="btn danger sm" @onclick="ClearLogAsync">Yes, clear</button>
+                    </div>
+                }
+
+                @if (_events.Count == 0)
+                {
+                    <div class="muted small">No privacy events yet.</div>
+                }
+                else
+                {
+                    <table class="table">
+                        <thead>
+                            <tr><th>When</th><th>Event</th><th>Provider</th><th>Data</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var e in _events)
+                            {
+                                <tr>
+                                    <td class="mono small">@e.Timestamp.ToLocalTime().ToString("MM-dd HH:mm:ss")</td>
+                                    <td>@e.EventType</td>
+                                    <td class="mono small">@(e.Provider ?? "—")</td>
+                                    <td class="small muted">@e.DataCategory</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </div>
+
+            <div class="card">
+                <div class="row between">
+                    <div>
+                        <h3>Local traces</h3>
+                        <div class="card-sub">Always recorded on this machine. This is where the Privacy Center gets its numbers.</div>
+                    </div>
+                    <button class="btn sm ghost" @onclick="ClearTraces">Clear</button>
+                </div>
+
+                @if (_traces.Count == 0)
+                {
+                    <div class="muted small">No traces yet. Run a prompt in chat.</div>
+                }
+                else
+                {
+                    <table class="table">
+                        <thead>
+                            <tr><th>When</th><th>Provider</th><th>Model</th><th>Tokens</th><th>Latency</th><th>Status</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var t in _traces)
+                            {
+                                <tr>
+                                    <td class="mono small">@t.Timestamp.ToLocalTime().ToString("HH:mm:ss")</td>
+                                    <td class="small">@t.Provider</td>
+                                    <td class="mono small">@t.Model</td>
+                                    <td class="mono small">@t.InputTokens / @t.OutputTokens</td>
+                                    <td class="mono small">@t.DurationMs ms</td>
+                                    <td><span class="badge @(t.Status == "ok" ? "ok" : "err")">@t.Status</span></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </div>
+
+            <div class="notice mt-16">
+                <strong>How the gate works.</strong> Sentry is never initialised unless telemetry is on and
+                local-only mode is off. Without <span class="mono">SentrySdk.Init</span> the SDK has no
+                transport, so no socket can be opened by accident.
+            </div>
+
+            <div style="height:20px"></div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private NovaSettings _s = new();
+    private IReadOnlyList<PrivacyEvent> _events = [];
+    private IReadOnlyList<TraceRecord> _traces = [];
+    private bool _busy;
+    private bool _confirmDelete;
+    private bool _confirmClearLog;
+    private string _deleteConfirmation = "";
+    private string? _exportPath;
+    private string? _notice;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _s = SettingsStore.Current.Clone();
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _events = await PrivacyApi.RecentAsync(50);
+        _traces = Traces.Recent(50);
+    }
+
+    private async Task ApplyPrivacyAsync()
+    {
+        if (_s.LocalOnlyMode)
+        {
+            _s.TelemetryEnabled = false;
+            _s.CloudConsentGranted = false;
+        }
+
+        await SettingsStore.SaveAsync(_s);
+
+        var result = SentryBootstrap.Apply(SettingsStore.Current);
+        _notice = result.Enabled
+            ? "Telemetry enabled. Trace metadata will be sent to Sentry."
+            : $"Telemetry off: {result.Reason}.";
+
+        await PrivacyApi.RecordAsync(new PrivacyEvent
+        {
+            EventType = _s.TelemetryEnabled ? PrivacyEventType.TelemetryEnabled : PrivacyEventType.TelemetryDisabled,
+            DataCategory = "trace_metadata",
+            ConsentStatus = _s.TelemetryEnabled ? "granted" : "denied",
+        });
+
+        AppEvents.RaisePrivacyChanged();
+        await ReloadAsync();
+    }
+
+    private async Task ExportAsync()
+    {
+        _busy = true;
+        try
+        {
+            var json = await Portability.ExportAsync();
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NOVA", "exports");
+            Directory.CreateDirectory(dir);
+
+            _exportPath = Path.Combine(dir, $"nova-export-{DateTime.Now:yyyyMMdd-HHmmss}.json");
+            await File.WriteAllTextAsync(_exportPath, json);
+            await ReloadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task DeleteAllAsync()
+    {
+        if (_deleteConfirmation != "DELETE") return;
+
+        _busy = true;
+        try
+        {
+            await Portability.DeleteAllAsync();
+            _confirmDelete = false;
+            _deleteConfirmation = "";
+            _notice = "All conversations, memories and documents deleted.";
+            await ReloadAsync();
+            AppEvents.RaiseConversationsChanged();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ClearLogAsync()
+    {
+        await PrivacyApi.ClearAsync();
+        _confirmClearLog = false;
+        await ReloadAsync();
+    }
+
+    private void ClearTraces()
+    {
+        Traces.Clear();
+        _traces = Traces.Recent(50);
+    }
+}

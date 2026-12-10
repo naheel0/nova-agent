@@ -1,0 +1,30 @@
+﻿@inherits LayoutComponentBase
+@using Nova.Core.Abstractions
+@inject ISettingsStore SettingsStore
+@inject IJSRuntime JS
+
+<div class="shell">
+    <aside class="rail">
+        <NavMenu />
+    </aside>
+
+    <div class="stage">
+        @Body
+    </div>
+</div>
+
+@code {
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        try
+        {
+            await JS.InvokeVoidAsync("nova.setTheme", SettingsStore.Current.Theme);
+        }
+        catch
+        {
+            // theme is cosmetic; never break the shell
+        }
+    }
+}

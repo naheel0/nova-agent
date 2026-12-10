@@ -1,0 +1,106 @@
+﻿@using Nova.Core.Abstractions
+@using Nova.Core.Models
+@using Nova.Core.Settings
+@using Nova.Observability
+@using NOVA.App.Services
+@inject IConversationStore Conversations
+@inject ISettingsStore SettingsStore
+@inject NavigationManager Nav
+@implements IDisposable
+
+<div class="brand">
+    <div class="brand-mark">
+        <span class="brand-name">NOVA</span>
+        <span class="brand-dot"></span>
+    </div>
+    <div class="brand-sub">local-first assistant</div>
+</div>
+
+<button class="new-chat" @onclick="NewChat">
+    <span>New conversation</span>
+    <span class="plus">+</span>
+</button>
+
+<div class="rail-section">Conversations</div>
+<div class="conv-list">
+    @if (_conversations.Count == 0)
+    {
+        <div class="conv-empty">Nothing yet. Ask something.</div>
+    }
+    @foreach (var c in _conversations)
+    {
+        <a class="conv-item @(IsActive(c.Id) ? "active" : "")" href="chat/@c.Id" title="@c.Title">@c.Title</a>
+    }
+</div>
+
+<nav class="rail-nav">
+    <a class="rail-link @(IsPath("documents") ? "active" : "")" href="documents"><span class="glyph">▤</span> Documents</a>
+    <a class="rail-link @(IsPath("memory") ? "active" : "")" href="memory"><span class="glyph">◈</span> Memory</a>
+    <a class="rail-link @(IsPath("settings") ? "active" : "")" href="settings"><span class="glyph">⚙</span> Settings</a>
+    <a class="rail-link @(IsPath("privacy") ? "active" : "")" href="privacy"><span class="glyph">◉</span> Privacy</a>
+    <a class="rail-link @(IsPath("about") ? "active" : "")" href="about"><span class="glyph">i</span> About</a>
+</nav>
+
+<div class="rail-status">
+    <div class="status-row">
+        <span>local-only</span>
+        <span class="@(_settings.LocalOnlyMode ? "status-on" : "status-off")">@(_settings.LocalOnlyMode ? "ON" : "OFF")</span>
+    </div>
+    <div class="status-row">
+        <span>telemetry</span>
+        <span class="@(SentryBootstrap.IsInitialized ? "status-warn" : "status-off")">@(SentryBootstrap.IsInitialized ? "SENTRY" : "OFF")</span>
+    </div>
+    <div class="status-row">
+        <span>memory</span>
+        <span class="@(_settings.MemoryEnabled ? "status-on" : "status-off")">@(_settings.MemoryEnabled ? "ON" : "OFF")</span>
+    </div>
+</div>
+
+@code {
+    private IReadOnlyList<Conversation> _conversations = [];
+    private NovaSettings _settings = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        Nav.LocationChanged += OnLocationChanged;
+        AppEvents.ConversationsChanged += ReloadConversations;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _settings = SettingsStore.Current;
+        _conversations = await Conversations.GetConversationsAsync();
+    }
+
+    private async void ReloadConversations()
+    {
+        try
+        {
+            _conversations = await Conversations.GetConversationsAsync();
+            await InvokeAsync(StateHasChanged);
+        }
+        catch
+        {
+            // sidebar refresh must never break navigation
+        }
+    }
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+    {
+        _ = InvokeAsync(ReloadConversations);
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void NewChat() => Nav.NavigateTo("");
+
+    private bool IsActive(string id) => Nav.Uri.Contains($"/chat/{id}", StringComparison.OrdinalIgnoreCase);
+
+    private bool IsPath(string segment) => Nav.Uri.TrimEnd('/').EndsWith(segment, StringComparison.OrdinalIgnoreCase);
+
+    public void Dispose()
+    {
+        Nav.LocationChanged -= OnLocationChanged;
+        AppEvents.ConversationsChanged -= ReloadConversations;
+    }
+}

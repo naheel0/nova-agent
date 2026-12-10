@@ -1,0 +1,139 @@
+@page "/about"
+@using Nova.Observability
+
+<PageTitle>About — NOVA</PageTitle>
+
+<div class="page">
+    <header class="page-head">
+        <div>
+            <div class="eyebrow">About</div>
+            <h1>NOVA</h1>
+            <div class="sub">A private, local-first personal assistant. .NET 10 · MAUI Blazor Hybrid</div>
+        </div>
+        <span class="badge @(SentryBootstrap.IsInitialized ? "warn" : "off")">
+            @(SentryBootstrap.IsInitialized ? "telemetry on" : "telemetry off")
+        </span>
+    </header>
+
+    <div class="page-body">
+        <div class="page-narrow">
+            <div class="card">
+                <h3>The idea</h3>
+                <p class="muted">
+                    Most assistants are cloud apps with a chat box on top. NOVA is the opposite:
+                    a desktop app that owns its data. Conversations, memories, documents, vectors
+                    and tool history live in a SQLite file on your machine. Cloud models are an
+                    optional, explicitly consented capability — not the default.
+                </p>
+                <p class="muted">
+                    The app is a .NET MAUI Blazor Hybrid shell over layered libraries, so the same
+                    agent core can be reused by a console harness, tests, or another UI.
+                </p>
+            </div>
+
+            <div class="card">
+                <h3>Layers</h3>
+                <table class="table">
+                    <tbody>
+                        <tr>
+                            <td class="mono small" style="width:160px">NOVA.Core</td>
+                            <td>Entities, settings, abstractions. No I/O.</td>
+                        </tr>
+                        <tr>
+                            <td class="mono small">NOVA.Infrastructure</td>
+                            <td>EF Core + SQLite stores, provider factory, chat agent, tools, document parsers, embeddings, DPAPI secrets.</td>
+                        </tr>
+                        <tr>
+                            <td class="mono small">NOVA.Observability</td>
+                            <td>Consent-gated Sentry bootstrap, AI span wrapping, local JSONL trace store.</td>
+                        </tr>
+                        <tr>
+                            <td class="mono small">NOVA.App</td>
+                            <td>MAUI Blazor Hybrid UI: chat, documents, memory, settings, privacy center.</td>
+                        </tr>
+                        <tr>
+                            <td class="mono small">NOVA.Agent</td>
+                            <td>The original console slice used for the Sentry tracing challenge.</td>
+                        </tr>
+                        <tr>
+                            <td class="mono small">NOVA.Tests</td>
+                            <td>Unit tests for chunking, arithmetic and privacy gates.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="card">
+                <h3>Privacy model</h3>
+                <table class="table">
+                    <tbody>
+                        <tr><td class="mono small" style="width:160px">local-only</td><td>Forces Ollama and refuses to construct any cloud client. Also disables telemetry.</td></tr>
+                        <tr><td class="mono small">cloud consent</td><td>Checked before a provider client exists. Turning it off makes cloud calls fail closed.</td></tr>
+                        <tr><td class="mono small">telemetry</td><td>Opt-in. Sentry is not initialised without consent, so it cannot open a socket.</td></tr>
+                        <tr><td class="mono small">trace content</td><td>Prompts and outputs excluded by default. Only model, tokens, latency and tool names are sent.</td></tr>
+                        <tr><td class="mono small">keys</td><td>Encrypted with Windows DPAPI for the current user, never stored in plaintext.</td></tr>
+                        <tr><td class="mono small">delete</td><td>Removes conversations, messages, memories, documents, vectors, tool history and privacy events.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="card">
+                <h3>What works today</h3>
+                <div class="grid-2">
+                    <div>
+                        <table class="table">
+                            <tbody>
+                                <tr><td>Chat with streaming</td><td class="badge ok">yes</td></tr>
+                                <tr><td>Ollama + OpenAI-compatible cloud</td><td class="badge ok">yes</td></tr>
+                                <tr><td>Provider &amp; model management</td><td class="badge ok">yes</td></tr>
+                                <tr><td>Long-term memory</td><td class="badge ok">yes</td></tr>
+                                <tr><td>Document import &amp; retrieval</td><td class="badge ok">yes</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <div>
+                        <table class="table">
+                            <tbody>
+                                <tr><td>Tools: calc, time, notes, search</td><td class="badge ok">yes</td></tr>
+                                <tr><td>Privacy Center + audit log</td><td class="badge ok">yes</td></tr>
+                                <tr><td>Export / delete all data</td><td class="badge ok">yes</td></tr>
+                                <tr><td>Sentry AI tracing</td><td class="badge ok">opt-in</td></tr>
+                                <tr><td>Mobile targets</td><td class="badge off">not yet</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>Known limitations</h3>
+                <ul class="muted small" style="margin:0;padding-left:18px;line-height:1.9">
+                    <li>Windows is the only configured target. The MAUI project can add Android/iOS, but the secret store is DPAPI-specific.</li>
+                    <li>Embeddings are lexical feature hashing, not a neural model. Synonyms retrieve poorly.</li>
+                    <li>The tool permission gate exists but the shipped tool set is read-only and auto-allowed.</li>
+                    <li>Local inference speed depends entirely on your hardware; a 4B model on CPU is ~2–3 minutes per multi-tool turn.</li>
+                    <li>The Conversations view in Sentry is unavailable for this SDK version; see the challenge write-up.</li>
+                </ul>
+            </div>
+
+            <div class="card">
+                <h3>Stack</h3>
+                <div class="row">
+                    <span class="badge">.NET 10</span>
+                    <span class="badge">MAUI Blazor Hybrid</span>
+                    <span class="badge">EF Core 10 + SQLite</span>
+                    <span class="badge">Microsoft.Extensions.AI</span>
+                    <span class="badge">OllamaSharp</span>
+                    <span class="badge">PdfPig</span>
+                    <span class="badge">OpenXML</span>
+                    <span class="badge">Sentry 7.1</span>
+                </div>
+                <p class="small muted mt-16" style="margin-bottom:0">
+                    Source: <span class="mono">github.com/naheel0/nova-agent</span>
+                </p>
+            </div>
+
+            <div style="height:20px"></div>
+        </div>
+    </div>
+</div>

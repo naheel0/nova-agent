@@ -1,0 +1,153 @@
+@page "/memory"
+@using Nova.Core.Abstractions
+@using Nova.Core.Models
+@inject IMemoryStore Memories
+
+<PageTitle>Memory — NOVA</PageTitle>
+
+<div class="page">
+    <header class="page-head">
+        <div>
+            <div class="eyebrow">Long-term context</div>
+            <h1>Memory</h1>
+            <div class="sub">Short facts NOVA should remember between conversations. Stored locally, editable, deletable.</div>
+        </div>
+        <button class="btn danger" @onclick="() => _confirmClear = !_confirmClear">
+            @(_confirmClear ? "Cancel" : "Clear all")
+        </button>
+    </header>
+
+    <div class="page-body">
+        <div class="page-narrow">
+            @if (_confirmClear)
+            {
+                <div class="card danger-zone mb-16" style="background:#180f0e">
+                    <div class="row between">
+                        <div>
+                            <h3>Clear every memory?</h3>
+                            <div class="card-sub mb-16">This cannot be undone.</div>
+                        </div>
+                        <button class="btn danger" @onclick="ClearAllAsync">Yes, clear all</button>
+                    </div>
+                </div>
+            }
+
+            <div class="card">
+                <h3>Add a memory</h3>
+                <div class="card-sub">Keep it to one sentence. Memories are injected into the system prompt, so they cost tokens on every turn.</div>
+
+                <div class="row">
+                    <input class="input" style="flex:3" @bind="_content" @bind:event="oninput"
+                           @onkeydown="OnKey" placeholder="e.g. I review pull requests on Friday afternoons." />
+                    <select class="select" style="width:140px" @bind="_category">
+                        <option value="general">general</option>
+                        <option value="preference">preference</option>
+                        <option value="project">project</option>
+                        <option value="person">person</option>
+                    </select>
+                    <button class="btn primary" @onclick="AddAsync" disabled="@_busy">Add</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="row between">
+                    <div>
+                        <h3>Saved memories</h3>
+                        <div class="card-sub">Disabled memories stay on disk but are not sent to the model.</div>
+                    </div>
+                    <span class="badge">@_entries.Count total</span>
+                </div>
+
+                @if (_entries.Count == 0)
+                {
+                    <div class="muted small">Nothing remembered yet.</div>
+                }
+                else
+                {
+                    <div class="list">
+                        @foreach (var m in _entries)
+                        {
+                            <div class="list-row">
+                                <div class="list-main">
+                                    <div class="title" style="opacity:@(m.Enabled ? 1 : 0.45)">@m.Content</div>
+                                    <div class="meta">@m.Category · saved @m.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</div>
+                                </div>
+                                <input class="switch" type="checkbox" checked="@m.Enabled"
+                                       @onchange="e => ToggleAsync(m, e)" title="Include in prompts" />
+                                <button class="btn sm danger" @onclick="() => DeleteAsync(m)">Delete</button>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+
+            <div class="notice">
+                <strong>Where this goes.</strong> With a local Ollama model, memories never leave the machine.
+                With a cloud provider, the memory block is part of the prompt and is sent with it.
+                The Privacy Center records each cloud request.
+            </div>
+
+            <div style="height:20px"></div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private IReadOnlyList<MemoryEntry> _entries = [];
+    private string _content = "";
+    private string _category = "general";
+    private bool _busy;
+    private bool _confirmClear;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _entries = await Memories.GetAsync(onlyEnabled: false);
+    }
+
+    private async Task AddAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_content)) return;
+
+        _busy = true;
+        try
+        {
+            await Memories.AddAsync(_content.Trim(), _category);
+            _content = "";
+            await ReloadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await AddAsync();
+    }
+
+    private async Task ToggleAsync(MemoryEntry entry, ChangeEventArgs e)
+    {
+        entry.Enabled = e.Value is bool b ? b : entry.Enabled;
+        await Memories.UpdateAsync(entry);
+        await ReloadAsync();
+    }
+
+    private async Task DeleteAsync(MemoryEntry entry)
+    {
+        await Memories.DeleteAsync(entry.Id);
+        await ReloadAsync();
+    }
+
+    private async Task ClearAllAsync()
+    {
+        await Memories.ClearAsync();
+        _confirmClear = false;
+        await ReloadAsync();
+    }
+}
