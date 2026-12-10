@@ -29,13 +29,17 @@ public sealed record Config
     {
         LoadDotEnv();
 
-        var provider = (Environment.GetEnvironmentVariable("NOVA_PROVIDER") ?? "ollama").ToLowerInvariant();
+        var requested = (Environment.GetEnvironmentVariable("NOVA_PROVIDER") ?? "ollama").ToLowerInvariant();
         var localOnly = Env("NOVA_LOCAL_ONLY") == "1";
         var consent = Env("NOVA_TELEMETRY_CONSENT") == "1";
 
+        // Local-only mode overrides the provider, so resolve the effective provider
+        // BEFORE picking a model — otherwise we send a cloud model name to Ollama.
+        var provider = localOnly ? "ollama" : requested;
+
         var cfg = new Config
         {
-            Provider = localOnly ? "ollama" : provider,
+            Provider = provider,
             // Model names are provider-specific: a local tag can't resolve on a cloud API.
             Model = provider == "cloud"
                 ? Env("NOVA_CLOUD_MODEL") ?? Env("NOVA_MODEL") ?? "gpt-4o-mini"
