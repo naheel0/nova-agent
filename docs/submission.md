@@ -14,10 +14,12 @@ unless the user says so.** It runs against a local model (Ollama) or any
 OpenAI-compatible cloud endpoint, executes a small set of local tools, and keeps
 conversation history in SQLite.
 
-For this challenge I built the agent core: a .NET 10 console app that puts a local
+For this challenge I built the agent core: a .NET 10 app that puts a local
 model and a cloud model behind one `IChatClient` from `Microsoft.Extensions.AI`,
 runs four local tools (`calculate`, `get_time`, `search_notes`, `save_note`), and
-sends agent traces to Sentry.
+sends agent traces to Sentry. It ships as both a console harness and a MAUI Blazor
+desktop app — same agent, same tracing, with document retrieval, memory and a
+privacy center around it.
 
 That last part is the interesting bit. Tracing is only useful if telemetry leaves
 the machine — which is exactly what a privacy-first product promises not to do.
@@ -31,6 +33,9 @@ I wanted to find out whether those two goals can coexist, and where they break.
 ## Demo
 
 <!-- Add your recording link or embed here -->
+
+The desktop app, pre-fix trace and post-fix trace are the same code path as the
+console run below.
 
 ```
 $ ./scripts/demo.ps1 cloud
@@ -48,20 +53,20 @@ Full source: **[github.com/naheel0/nova-agent](https://github.com/naheel0/nova-a
 The whole tracing setup is four calls. The order matters more than the code:
 
 ```csharp
-// 1. Wrap the provider BEFORE building the function-invocation client.
-var traced = rawChatClient.AddSentry(o =>
-{
-    o.Experimental.AgentName = "NOVA";
-    o.Experimental.RecordInputs  = cfg.RecordContent;   // false by default
-    o.Experimental.RecordOutputs = cfg.RecordContent;   // false by default
-});
-
-var chat = new ChatClientBuilder(traced)
+// 1. Function invocation first, then trace the whole pipeline.
+var pipeline = new ChatClientBuilder(rawChatClient)
     .UseFunctionInvocation()
     .Build();
 
+var chat = pipeline.AddSentry(o =>
+{
+    o.Experimental.AgentName = "NOVA";
+    o.Experimental.RecordInputs  = cfg.CapturePromptContentInTelemetry; // false by default
+    o.Experimental.RecordOutputs = cfg.CapturePromptContentInTelemetry; // false by default
+});
+
 // 2. Tools need their own instrumentation or their spans never appear.
-var options = new ChatOptions { ModelId = cfg.Model, Tools = NovaTools.Create(store) }
+var options = new ChatOptions { ModelId = cfg.Model, Tools = tools }
     .AddSentryToolInstrumentation();
 ```
 
